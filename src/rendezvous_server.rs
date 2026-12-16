@@ -147,6 +147,7 @@ struct Inner {
     mask: Option<Ipv4Network>,
     local_ip: String,
     sk: Option<sign::SecretKey>,
+    api_login: crate::api_login::ApiLogin,
 }
 
 #[derive(Clone)]
@@ -219,6 +220,10 @@ impl RendezvousServer {
                 sk,
                 mask,
                 local_ip,
+                api_login: crate::api_login::ApiLogin::new(
+                    get_arg("must-login").eq_ignore_ascii_case("y"),
+                    std::env::var("RUSTDESK_API_JWT_KEY").unwrap_or_default(),
+                ),
             }),
         };
         log::info!("mask: {:?}", rs.inner.mask);
@@ -797,6 +802,14 @@ impl RendezvousServer {
             let mut msg_out = RendezvousMessage::new();
             msg_out.set_punch_hole_response(PunchHoleResponse {
                 failure: punch_hole_response::Failure::LICENSE_MISMATCH.into(),
+                ..Default::default()
+            });
+            return Ok((msg_out, None));
+        }
+        if let Some(other_failure) = self.inner.api_login.failure(&ph.token) {
+            let mut msg_out = RendezvousMessage::new();
+            msg_out.set_punch_hole_response(PunchHoleResponse {
+                other_failure: other_failure.into(),
                 ..Default::default()
             });
             return Ok((msg_out, None));

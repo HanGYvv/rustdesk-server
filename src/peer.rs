@@ -34,6 +34,7 @@ pub(crate) struct PeerInfo {
 
 pub(crate) struct Peer {
     pub(crate) socket_addr: SocketAddr,
+    pub(crate) registration: Arc<Mutex<()>>,
     pub(crate) last_reg_time: Instant,
     pub(crate) guid: Vec<u8>,
     pub(crate) uuid: Bytes,
@@ -48,6 +49,7 @@ impl Default for Peer {
     fn default() -> Self {
         Self {
             socket_addr: "0.0.0.0:0".parse().unwrap(),
+            registration: Default::default(),
             last_reg_time: get_expired_time(),
             guid: Vec::new(),
             uuid: Bytes::new(),
@@ -92,6 +94,11 @@ impl PeerMap {
         Ok(pm)
     }
 
+    #[cfg(test)]
+    pub(crate) async fn for_test(path: &str) -> ResultType<Self> {
+        Ok(Self { map: Default::default(), db: database::Database::new(path).await? })
+    }
+
     #[inline]
     pub(crate) async fn update_pk(
         &mut self,
@@ -105,7 +112,10 @@ impl PeerMap {
         log::info!("update_pk {} {:?} {:?} {:?}", id, addr, uuid, pk);
         let (info_str, guid) = {
             let mut w = peer.write().await;
-            w.socket_addr = addr;
+            // A WebSocket registration has no UDP port. Keep any existing UDP endpoint.
+            if addr.port() != 0 || w.socket_addr.port() == 0 {
+                w.socket_addr = addr;
+            }
             w.uuid = uuid.clone();
             w.pk = pk.clone();
             w.last_reg_time = Instant::now();
@@ -151,8 +161,7 @@ impl PeerMap {
                 ..Default::default()
             };
             let peer = Arc::new(RwLock::new(peer));
-            self.map.write().await.insert(id.to_owned(), peer.clone());
-            return Some(peer);
+            return Some(self.map.write().await.entry(id.to_owned()).or_insert(peer).clone());
         }
         None
     }

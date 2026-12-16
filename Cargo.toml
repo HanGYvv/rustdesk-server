@@ -64,14 +64,16 @@ reqwest = { version = "0.12", features = ["blocking", "socks", "json", "native-t
 
 [target.'cfg(not(any(target_os = "macos", target_os = "windows")))'.dependencies]
 reqwest = { version = "0.12", features = ["blocking", "socks", "json", "rustls-tls", "rustls-tls-native-roots", "gzip"], default-features=false }
-
-# The API's Alpine S6 image consumes musl server binaries.
-# Vendor target OpenSSL without changing the host build script’s system TLS.
-[target.'cfg(target_env = "musl")'.dependencies]
+# hbb_common pulls in native-tls -> openssl-sys on all platforms; build OpenSSL
+# from source so static musl cross-builds (cross images have no system OpenSSL).
 openssl = { version = "0.10", features = ["vendored"] }
 
 [build-dependencies]
 hbb_common = { path = "libs/hbb_common" }
+
+[target.'cfg(not(any(target_os = "macos", target_os = "windows")))'.build-dependencies]
+# build.rs depends on hbb_common, which is compiled for the host as well.
+openssl = { version = "0.10", features = ["vendored"] }
 
 [workspace]
 members = ["libs/hbb_common"]

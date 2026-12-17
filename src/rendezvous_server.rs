@@ -680,6 +680,11 @@ impl RendezvousServer {
                     msg_out.set_test_nat_response(res);
                     Self::send_to_sink(sink, msg_out).await;
                 }
+                Some(rendezvous_message::Union::OnlineRequest(request)) if ws => {
+                    let response = self.online_response(request.peers).await;
+                    Self::send_to_sink(sink, response).await;
+                    return true;
+                }
                 Some(rendezvous_message::Union::RegisterPk(_)) => {
                     let res = register_pk_response::Result::NOT_SUPPORT;
                     let mut msg_out = RendezvousMessage::new();
@@ -922,6 +927,11 @@ impl RendezvousServer {
         stream: &mut FramedStream,
         peers: Vec<String>,
     ) -> ResultType<()> {
+        stream.send(&self.online_response(peers).await).await?;
+        Ok(())
+    }
+
+    async fn online_response(&self, peers: Vec<String>) -> RendezvousMessage {
         let mut states = BytesMut::zeroed((peers.len() + 7) / 8);
         for (i, peer_id) in peers.iter().enumerate() {
             if let Some(peer) = self.pm.get_in_memory(peer_id).await {
@@ -940,9 +950,7 @@ impl RendezvousServer {
             states: states.into(),
             ..Default::default()
         });
-        stream.send(&msg_out).await?;
-
-        Ok(())
+        msg_out
     }
 
     #[inline]
@@ -1722,6 +1730,22 @@ mod tests {
         );
         assert_eq!(peer.read().await.socket_addr, udp_addr);
 
+        // A persistent WS registration stays online after its UDP timestamp expires.
+        peer.write().await.last_reg_time =
+            Instant::now() - Duration::from_millis(REG_TIMEOUT as u64 + 1);
+        let mut observer = connect_test_ws(&server, &listener).await;
+        let mut online = RendezvousMessage::new();
+        online.set_online_request(OnlineRequest {
+            peers: (0..9)
+                .map(|i| if i == 8 { "ws-test-peer".into() } else { format!("missing-{i}") })
+                .collect(),
+            ..Default::default()
+        });
+        ws_send(&mut observer, online.clone()).await;
+        let response = ws_recv(&mut observer).await;
+        assert!(response.has_online_response());
+        assert_eq!(response.online_response().states.as_ref(), &[0, 0x80]);
+
         let mut message = RendezvousMessage::new();
         message.set_punch_hole_request(PunchHoleRequest {
             id: "ws-test-peer".into(),
@@ -1746,6 +1770,11 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }).await.unwrap();
+        ws_send(&mut observer, online).await;
+        let response = ws_recv(&mut observer).await;
+        assert!(response.has_online_response());
+        assert_eq!(response.online_response().states.as_ref(), &[0, 0]);
+
         server.forward_peer_signal("ws-test-peer", udp_addr, RendezvousMessage::new()).await.unwrap();
         assert!(matches!(rx.try_recv().unwrap(), Data::Msg(_, addr) if addr == udp_addr));
     }
